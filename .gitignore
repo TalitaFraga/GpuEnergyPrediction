@@ -1,11 +1,16 @@
+# Ambiente Python
 venv/
 __pycache__/
 .ipynb_checkpoints/
 
-data/
-logs/
-results/
+# Arquivos do macOS
+.DS_Store
 
-*.csv
+# Dados baixados e saídas pesadas (recriáveis)
+data/
+runs_energy/
+
+# Pesos de modelos e pacotes compactados
 *.pt
 *.pth
+*.zip
