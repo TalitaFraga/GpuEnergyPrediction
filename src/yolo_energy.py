@@ -22,6 +22,8 @@ REPETITIONS = 2
 EPOCHS = 5
 
 RUNS_DIR = Path("runs_energy")  # pesos treinados (local; não vai para o Git)
+WARMUP_IMAGES = 4
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 COLUMNS = [
     "timestamp", "model", "phase", "imgsz", "batch", "repetition", "epochs",
@@ -111,10 +113,20 @@ def free_gpu_memory():
         torch.cuda.empty_cache()
 
 
+def wait_for_gpu():
+    # A GPU trabalha em paralelo com o Python: espera ela terminar antes de marcar o tempo.
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+
+
+def make_run_name(model_name, imgsz, batch, repetition, epochs):
+    return f"{model_name}_img{imgsz}_b{batch}_r{repetition}_e{epochs}"
+
+
 # ---------- fase 1: treino ----------
 
 def train_phase(model_name, imgsz, batch, repetition, epochs, args, base_row):
-    run_name = f"{model_name}_img{imgsz}_b{batch}_r{repetition}_e{epochs}"
+    run_name = make_run_name(model_name, imgsz, batch, repetition, epochs)
     log_file = args.output_dir / "logs" / "yolo" / f"{run_name}_train.csv"
     row = {**base_row, "phase": "train", "log_file": str(log_file)}
 
@@ -184,11 +196,85 @@ def train_phase(model_name, imgsz, batch, repetition, epochs, args, base_row):
     return row, weights
 
 
+# ---------- fase 2: inferência ----------
+
+def list_photos(folder):
+    return sorted(p for p in Path(folder).iterdir() if p.suffix.lower() in IMAGE_EXTENSIONS)
+
+
+def inference_phase(weights, imgsz, batch, photos, args, base_row, run_name):
+    log_file = args.output_dir / "logs" / "yolo" / f"{run_name}_inference.csv"
+    row = {**base_row, "phase": "inference", "log_file": str(log_file)}
+
+    free_gpu_memory()
+    model = YOLO(weights)
+    predict_args = dict(imgsz=imgsz, batch=batch, stream=True, verbose=False, save=False)
+
+    monitor = HardwareMonitor(log_file)
+    monitor.start()
+    try:
+        # Aquecimento (fora da medição): inicializa CUDA/cuDNN e o preditor da Ultralytics.
+        for _ in model.predict(source=[str(p) for p in photos[:WARMUP_IMAGES]], **predict_args):
+            pass
+        wait_for_gpu()
+
+        counts = []
+        start = time.time()
+        for result in model.predict(source=[str(p) for p in photos], **predict_args):
+            counts.append(len(result.boxes))
+        wait_for_gpu()
+        end = time.time()
+    except Exception as e:
+        monitor.stop()
+        return {**row, "status": "falha", "error": f"{type(e).__name__}: {str(e)[:200]}"}, None
+    monitor.stop()
+
+    params, gflops = model_complexity(weights, imgsz)
+    result = measure(monitor, [(start, end)])
+    energy = result["energy_j"]
+
+    row.update(result)
+    row.update({
+        "params": params,
+        "gflops": gflops,
+        "num_images": len(photos),
+        "energy_per_image_j": energy / len(photos) if energy is not None else None,
+        "status": "ok",
+        "error": "",
+    })
+
+    detections = pd.DataFrame({"code": [p.stem for p in photos], "count_detected": counts})
+    return row, detections
+
+
+def save_detections(path, detections, base_row, report):
+    # Uma linha por foto, com a divisão (train/val) e a contagem do técnico para comparar.
+    df = detections.merge(report, on="code", how="left")
+    for key in ["model", "imgsz", "batch", "repetition", "epochs"]:
+        df.insert(0, key, base_row[key])
+    df = df[["model", "imgsz", "batch", "repetition", "epochs",
+             "code", "split", "count_obs", "count_detected"]]
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(path, mode="a", header=not path.exists(), index=False)
+
+
 # ---------- execução da grade ----------
+
+def print_result(row):
+    if row["status"] == "ok":
+        print(f"  ok: {row['duration_s']:.1f} s, "
+              f"{row['energy_j'] or 0:.0f} J, {row['avg_power_w'] or 0:.1f} W")
+    else:
+        print(f"  FALHA: {row['error']}")
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", default="data/ovitrap/ovitrap.yaml")
+    parser.add_argument("--images", default="data/zenodo/ovitrap_sample_pics",
+                        help="fotos usadas na inferência (as 300)")
+    parser.add_argument("--report", default="ovitrap_labels/report.csv",
+                        help="divisão train/val e contagem do técnico de cada foto")
     parser.add_argument("--output_dir", default=".",
                         help="onde gravar results/ e logs/ (no Colab, uma pasta do Drive)")
     parser.add_argument("--epochs", type=int, default=EPOCHS)
@@ -202,19 +288,26 @@ def main():
         args.epochs = 1
 
     results_csv = args.output_dir / "results" / "yolo_experiments.csv"
+    detections_csv = args.output_dir / "results" / "yolo_detections.csv"
     gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+
+    photos = list_photos(args.images)
+    report = pd.read_csv(args.report)[["code", "split", "count_obs"]]
+    print(f"Fotos para inferência: {len(photos)}")
 
     configs = list(itertools.product(models, image_sizes, batch_sizes, range(1, repetitions + 1)))
     failures = []
 
     for i, (model_name, imgsz, batch, repetition) in enumerate(configs, start=1):
         label = f"[{i}/{len(configs)}] {model_name} | imgsz={imgsz} | batch={batch} | repetição {repetition}"
+        run_name = make_run_name(model_name, imgsz, batch, repetition, args.epochs)
+        key = (model_name, imgsz, batch, repetition, args.epochs)
 
-        if already_done(results_csv, model_name, "train", imgsz, batch, repetition, args.epochs):
+        train_done = already_done(results_csv, model_name, "train", *key[1:])
+        inference_done = already_done(results_csv, model_name, "inference", *key[1:])
+        if train_done and inference_done:
             print(f"{label}: já feito, pulando.")
             continue
-
-        print(f"\n{label}: treino ({args.epochs} épocas)")
 
         base_row = {
             "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -228,15 +321,34 @@ def main():
             "ultralytics_version": ultralytics.__version__,
         }
 
-        row, weights = train_phase(model_name, imgsz, batch, repetition, args.epochs, args, base_row)
-        append_row(results_csv, row)
-
-        if row["status"] == "ok":
-            print(f"  ok: {row['duration_s']:.1f} s, "
-                  f"{row['energy_j'] or 0:.0f} J, {row['avg_power_w'] or 0:.1f} W")
+        # --- treino (ou reaproveita os pesos, se o treino já foi feito) ---
+        weights = RUNS_DIR / run_name / "weights" / "last.pt"
+        if train_done and weights.exists():
+            print(f"\n{label}: treino já feito, reaproveitando {weights}")
         else:
-            print(f"  FALHA: {row['error']}")
-            failures.append(label)
+            print(f"\n{label}: treino ({args.epochs} épocas)")
+            row, weights = train_phase(model_name, imgsz, batch, repetition, args.epochs, args, base_row)
+            append_row(results_csv, row)
+            print_result(row)
+            free_gpu_memory()
+
+            if row["status"] != "ok":
+                failures.append(f"{label} (treino)")
+                continue  # sem modelo treinado, não há inferência
+
+        # --- inferência ---
+        print(f"{label}: inferência ({len(photos)} fotos)")
+        base_row["timestamp"] = datetime.now().isoformat(timespec="seconds")
+        row, detections = inference_phase(weights, imgsz, batch, photos, args, base_row, run_name)
+
+        # Detecções antes da linha "ok": se cair no meio, a retomada refaz a inferência.
+        if row["status"] == "ok":
+            save_detections(detections_csv, detections, base_row, report)
+        else:
+            failures.append(f"{label} (inferência)")
+
+        append_row(results_csv, row)
+        print_result(row)
 
         free_gpu_memory()
 
