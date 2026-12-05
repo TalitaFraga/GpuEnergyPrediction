@@ -2,6 +2,7 @@ import argparse
 import csv
 import gc
 import itertools
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -282,6 +283,13 @@ def main():
     args = parser.parse_args()
     args.output_dir = Path(args.output_dir)
 
+    # Sem GPU não há potência para medir: os resultados não serviriam. Para antes de gravar qualquer coisa.
+    if not torch.cuda.is_available():
+        print("ERRO: nenhuma GPU encontrada (torch.cuda.is_available() = False).")
+        print("No Colab: Ambiente de execução > Alterar o tipo de ambiente de execução > GPU T4,")
+        print("e confira com !nvidia-smi antes de rodar de novo. Nada foi gravado.")
+        sys.exit(1)
+
     models, image_sizes, batch_sizes, repetitions = MODELS, IMAGE_SIZES, BATCH_SIZES, REPETITIONS
     if args.quick:
         models, image_sizes, batch_sizes, repetitions = ["yolov8n"], [640], [8], 1
@@ -289,7 +297,7 @@ def main():
 
     results_csv = args.output_dir / "results" / "yolo_experiments.csv"
     detections_csv = args.output_dir / "results" / "yolo_detections.csv"
-    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+    gpu_name = torch.cuda.get_device_name(0)
 
     photos = list_photos(args.images)
     report = pd.read_csv(args.report)[["code", "split", "count_obs"]]
