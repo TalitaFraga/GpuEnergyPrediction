@@ -203,6 +203,14 @@ def list_photos(folder):
     return sorted(p for p in Path(folder).iterdir() if p.suffix.lower() in IMAGE_EXTENSIONS)
 
 
+def write_source_list(photos, path):
+    # O Ultralytics só respeita o `batch` quando recebe um arquivo .txt (ou uma pasta). Com uma lista
+    # Python ele abre todas as fotos na memória antes e manda tudo para a GPU num lote único.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(str(p.resolve()) for p in photos) + "\n")
+    return str(path)
+
+
 def inference_phase(weights, imgsz, batch, photos, args, base_row, run_name):
     log_file = args.output_dir / "logs" / "yolo" / f"{run_name}_inference.csv"
     row = {**base_row, "phase": "inference", "log_file": str(log_file)}
@@ -210,25 +218,31 @@ def inference_phase(weights, imgsz, batch, photos, args, base_row, run_name):
     free_gpu_memory()
     model = YOLO(weights)
     predict_args = dict(imgsz=imgsz, batch=batch, stream=True, verbose=False, save=False)
+    warmup_source = write_source_list(photos[:WARMUP_IMAGES], RUNS_DIR / "sources" / "warmup.txt")
+    all_source = write_source_list(photos, RUNS_DIR / "sources" / "all_photos.txt")
 
     monitor = HardwareMonitor(log_file)
     monitor.start()
     try:
         # Aquecimento (fora da medição): inicializa CUDA/cuDNN e o preditor da Ultralytics.
-        for _ in model.predict(source=[str(p) for p in photos[:WARMUP_IMAGES]], **predict_args):
+        for _ in model.predict(source=warmup_source, **predict_args):
             pass
         wait_for_gpu()
 
-        counts = []
+        counts = {}  # nome da foto -> nº de ovos detectados
         start = time.time()
-        for result in model.predict(source=[str(p) for p in photos], **predict_args):
-            counts.append(len(result.boxes))
+        for result in model.predict(source=all_source, **predict_args):
+            counts[Path(result.path).stem] = len(result.boxes)
         wait_for_gpu()
         end = time.time()
     except Exception as e:
         monitor.stop()
         return {**row, "status": "falha", "error": f"{type(e).__name__}: {str(e)[:200]}"}, None
     monitor.stop()
+
+    if len(counts) != len(photos):
+        return {**row, "status": "falha",
+                "error": f"{len(counts)} de {len(photos)} fotos processadas"}, None
 
     params, gflops = model_complexity(weights, imgsz)
     result = measure(monitor, [(start, end)])
@@ -244,7 +258,7 @@ def inference_phase(weights, imgsz, batch, photos, args, base_row, run_name):
         "error": "",
     })
 
-    detections = pd.DataFrame({"code": [p.stem for p in photos], "count_detected": counts})
+    detections = pd.DataFrame({"code": list(counts), "count_detected": list(counts.values())})
     return row, detections
 
 
