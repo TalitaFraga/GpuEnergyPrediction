@@ -20,6 +20,8 @@ import pandas as pd
 
 INPUT_CSV = Path("results/yolo_experiments.csv")
 SUMMARY_CSV = Path("results/yolo_summary.csv")
+DETECTIONS_CSV = Path("results/yolo_detections.csv")
+QUALITY_CSV = Path("results/yolo_detection_quality.csv")
 FIGURES_DIR = Path("results/figures")
 
 MODELS = ["yolov8n", "yolov8s", "yolov8m"]
@@ -31,6 +33,8 @@ BATCH_STYLE = {
     4: {"color": "#257de0", "hatch": None},
     8: {"color": "#f47230", "hatch": "//"},
 }
+MODEL_COLORS = {"yolov8n": "#257de0", "yolov8s": "#f47230", "yolov8m": "#00b894"}
+IMAGE_MARKERS = {640: "o", 1024: "s"}
 TEXT_COLOR = "#333333"
 GRID_COLOR = "#e5e5e5"
 
@@ -135,6 +139,102 @@ def plot_energy(summary, phase):
     print(f"Gráfico salvo em {path}")
 
 
+def build_detection_quality():
+    """Erro de contagem de ovos por configuração, só nas fotos de validação.
+
+    As fotos de validação não foram usadas no treino, então medem o
+    desempenho real. As repetições dão contagens idênticas
+    (deterministic=True), por isso usamos só a repetição 1.
+    """
+    det = pd.read_csv(DETECTIONS_CSV)
+    det = det[(det["split"] == "val") & (det["repetition"] == 1)].copy()
+    det["error"] = det["count_detected"] - det["count_obs"]
+
+    rows = []
+    for (model, imgsz, batch), group in det.groupby(["model", "imgsz", "batch"]):
+        rows.append(
+            {
+                "model": model,
+                "imgsz": imgsz,
+                "batch": batch,
+                "num_photos": len(group),
+                "mae": group["error"].abs().mean(),  # erro médio, em ovos
+                "bias": group["error"].mean(),  # negativo = conta para menos
+                "corr": group["count_obs"].corr(group["count_detected"]),
+            }
+        )
+    return pd.DataFrame(rows).round(2)
+
+
+def plot_energy_vs_quality(summary, quality):
+    """Energia (treino e inferência) × erro de contagem (MAE)."""
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2), sharey=True)
+
+    for ax, phase in zip(axes, ["train", "inference"]):
+        energy = summary[summary["phase"] == phase][
+            ["model", "imgsz", "batch", "energy_j"]
+        ]
+        data = quality.merge(energy, on=["model", "imgsz", "batch"])
+
+        for _, row in data.iterrows():
+            ax.scatter(
+                row["energy_j"],
+                row["mae"],
+                s=60,
+                color=MODEL_COLORS[row["model"]],
+                marker=IMAGE_MARKERS[row["imgsz"]],
+                edgecolor="white",
+                linewidth=1.5,
+                zorder=3,
+            )
+            # b4 acima à esquerda, b8 abaixo à direita: evita sobreposição.
+            is_b4 = row["batch"] == 4
+            ax.annotate(
+                f"b{row['batch']}",
+                (row["energy_j"], row["mae"]),
+                xytext=(-6, 4) if is_b4 else (6, -10),
+                textcoords="offset points",
+                ha="right" if is_b4 else "left",
+                fontsize=8,
+                color=TEXT_COLOR,
+            )
+
+        ax.set_title(PHASE_TITLES[phase], fontsize=11, color=TEXT_COLOR)
+        ax.set_xlabel("Energia da GPU por execução (J)", color=TEXT_COLOR)
+        ax.grid(color=GRID_COLOR, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ["top", "right"]:
+            ax.spines[side].set_visible(False)
+
+    axes[0].set_ylabel("Erro médio na contagem (ovos/foto)", color=TEXT_COLOR)
+
+    # Legenda: cor = modelo, formato = tamanho da imagem.
+    handles = [
+        plt.Line2D([], [], marker="o", linestyle="", color=c, markersize=8,
+                   label=m.replace("yolov8", "YOLOv8"))
+        for m, c in MODEL_COLORS.items()
+    ] + [
+        plt.Line2D([], [], marker=mk, linestyle="", color="#888888",
+                   markersize=8, label=f"{size} px")
+        for size, mk in IMAGE_MARKERS.items()
+    ]
+    axes[1].legend(handles=handles, frameon=False, fontsize=9, loc="upper right")
+
+    fig.suptitle(
+        "Energia × qualidade da contagem (60 fotos de validação; "
+        "menor erro = melhor)",
+        fontsize=11,
+        color=TEXT_COLOR,
+    )
+    fig.tight_layout()
+
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    path = FIGURES_DIR / "yolo_energy_vs_quality.png"
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+    print(f"Gráfico salvo em {path}")
+
+
 def main():
     df = load_results()
     summary = build_summary(df)
@@ -146,6 +246,12 @@ def main():
 
     for phase in ["train", "inference"]:
         plot_energy(summary, phase)
+
+    quality = build_detection_quality()
+    quality.to_csv(QUALITY_CSV, index=False)
+    print("\n" + quality.to_string(index=False))
+    print(f"Qualidade da detecção salva em {QUALITY_CSV}")
+    plot_energy_vs_quality(summary, quality)
 
 
 if __name__ == "__main__":
