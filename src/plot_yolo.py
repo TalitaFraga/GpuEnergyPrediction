@@ -10,11 +10,29 @@ Rode a partir da raiz do repositório:
 
 from pathlib import Path
 
+import matplotlib
+
+matplotlib.use("Agg")  # salva PNG sem abrir janela
+import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 
 INPUT_CSV = Path("results/yolo_experiments.csv")
 SUMMARY_CSV = Path("results/yolo_summary.csv")
+FIGURES_DIR = Path("results/figures")
+
+MODELS = ["yolov8n", "yolov8s", "yolov8m"]
+IMAGE_SIZES = [640, 1024]
+PHASE_TITLES = {"train": "Treino", "inference": "Inferência"}
+
+# Cores testadas para daltonismo; batch 8 também leva hachura.
+BATCH_STYLE = {
+    4: {"color": "#257de0", "hatch": None},
+    8: {"color": "#f47230", "hatch": "//"},
+}
+TEXT_COLOR = "#333333"
+GRID_COLOR = "#e5e5e5"
 
 # Colunas que identificam uma configuração.
 GROUP_COLUMNS = ["phase", "model", "imgsz", "batch"]
@@ -53,6 +71,70 @@ def build_summary(df):
     return summary.sort_values(GROUP_COLUMNS).round(2)
 
 
+def plot_energy(summary, phase):
+    """Barras de energia: um painel por tamanho de imagem, barras por batch."""
+    data = summary[summary["phase"] == phase]
+    fig, axes = plt.subplots(1, 2, figsize=(9, 4), sharey=True)
+
+    x = np.arange(len(MODELS))
+    width = 0.38
+
+    for ax, imgsz in zip(axes, IMAGE_SIZES):
+        for i, batch in enumerate([4, 8]):
+            rows = (
+                data[(data["imgsz"] == imgsz) & (data["batch"] == batch)]
+                .set_index("model")
+                .reindex(MODELS)
+            )
+            style = BATCH_STYLE[batch]
+            # Pequeno espaço entre as duas barras de cada modelo.
+            positions = x + (i - 0.5) * (width + 0.02)
+            bars = ax.bar(
+                positions,
+                rows["energy_j"],
+                width,
+                yerr=rows["energy_std_j"],
+                color=style["color"],
+                hatch=style["hatch"],
+                edgecolor="white",
+                linewidth=0,
+                error_kw={"elinewidth": 1, "capsize": 3, "ecolor": TEXT_COLOR},
+                label=f"batch {batch}",
+            )
+            ax.bar_label(
+                bars,
+                labels=[f"{v:.0f}" for v in rows["energy_j"]],
+                padding=3,
+                fontsize=8,
+                color=TEXT_COLOR,
+            )
+
+        ax.set_title(f"Imagem {imgsz} px", fontsize=11, color=TEXT_COLOR)
+        ax.set_xticks(x)
+        ax.set_xticklabels([m.replace("yolov8", "YOLOv8") for m in MODELS])
+        ax.grid(axis="y", color=GRID_COLOR, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ["top", "right"]:
+            ax.spines[side].set_visible(False)
+
+    axes[0].set_ylabel("Energia da GPU (J)", color=TEXT_COLOR)
+    axes[0].legend(frameon=False)
+    detail = "5 épocas, 1200 imagens" if phase == "train" else "300 imagens"
+    fig.suptitle(
+        f"{PHASE_TITLES[phase]} — energia média por execução ({detail}; "
+        "barra de erro = desvio padrão)",
+        fontsize=11,
+        color=TEXT_COLOR,
+    )
+    fig.tight_layout()
+
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    path = FIGURES_DIR / f"yolo_{phase}_energy.png"
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+    print(f"Gráfico salvo em {path}")
+
+
 def main():
     df = load_results()
     summary = build_summary(df)
@@ -61,6 +143,9 @@ def main():
     with pd.option_context("display.width", 200, "display.max_columns", None):
         print(summary.to_string(index=False))
     print(f"\nResumo salvo em {SUMMARY_CSV} ({len(summary)} configurações).")
+
+    for phase in ["train", "inference"]:
+        plot_energy(summary, phase)
 
 
 if __name__ == "__main__":
