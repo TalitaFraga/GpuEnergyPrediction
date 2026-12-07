@@ -294,6 +294,14 @@ def main():
                         help="onde gravar results/ e logs/ (no Colab, uma pasta do Drive)")
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument("--quick", action="store_true", help="teste rápido: yolov8n, 640, batch 8, 1 época")
+    # Escolha da grade. Sem estas opções, roda a grade padrão definida no topo do arquivo.
+    # Exemplo (só as configurações novas de 800 px): --imgsz 800
+    parser.add_argument("--models", nargs="+", default=MODELS, help=f"padrão: {' '.join(MODELS)}")
+    parser.add_argument("--imgsz", nargs="+", type=int, default=IMAGE_SIZES,
+                        help=f"tamanhos de imagem; padrão: {' '.join(map(str, IMAGE_SIZES))}")
+    parser.add_argument("--batches", nargs="+", type=int, default=BATCH_SIZES,
+                        help=f"tamanhos de lote; padrão: {' '.join(map(str, BATCH_SIZES))}")
+    parser.add_argument("--repetitions", type=int, default=REPETITIONS, help=f"padrão: {REPETITIONS}")
     args = parser.parse_args()
     args.output_dir = Path(args.output_dir)
 
@@ -304,7 +312,7 @@ def main():
         print("e confira com !nvidia-smi antes de rodar de novo. Nada foi gravado.")
         sys.exit(1)
 
-    models, image_sizes, batch_sizes, repetitions = MODELS, IMAGE_SIZES, BATCH_SIZES, REPETITIONS
+    models, image_sizes, batch_sizes, repetitions = args.models, args.imgsz, args.batches, args.repetitions
     if args.quick:
         models, image_sizes, batch_sizes, repetitions = ["yolov8n"], [640], [8], 1
         args.epochs = 1
