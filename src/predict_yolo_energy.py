@@ -22,7 +22,6 @@ import argparse
 from pathlib import Path
 
 import joblib
-import numpy as np
 import pandas as pd
 from gplearn.genetic import SymbolicRegressor
 from sklearn.ensemble import RandomForestRegressor
@@ -46,26 +45,26 @@ PHASE_TITLES = {"train": "Treino", "inference": "Inferência"}
 FEATURES = ["work", "params_m", "batch"]
 TARGET = "energy_kj"
 
-# "work" = trabalho total da GPU, em unidades de N TFLOP, por fase.
-# Treino: 52 a 1214 TFLOP -> em PFLOP (1000 TFLOP) fica 0,05 a 1,2.
+# "work" = trabalho total da GPU (cálculo de ida, GFLOPs), em unidades de N TFLOP.
+# Treino: 10 a 243 TFLOP -> em 200 TFLOP fica 0,05 a 1,2.
 # Inferência: 2,6 a 61 TFLOP -> em 100 TFLOP fica 0,03 a 0,6.
-WORK_UNIT_TFLOP = {"train": 1000, "inference": 100}
+WORK_UNIT_TFLOP = {"train": 200, "inference": 100}
 
-# Valores usados nos experimentos (padrão da previsão).
-DEFAULT_IMAGES = {"train": 1200, "inference": 300}
+# Valores usados nos experimentos (padrão da previsão): número de fotos.
+DEFAULT_PHOTOS = {"train": 240, "inference": 300}
 DEFAULT_EPOCHS = 5
 
 
 def add_features(df):
     """Calcula as variáveis de entrada. Usada nos dados medidos e na previsão.
 
-    Precisa das colunas: phase, params, gflops, num_images, epochs, batch.
+    Precisa das colunas: phase, params, gflops, num_images, batch.
+    No treino, num_images já inclui as épocas (fotos × épocas), como o
+    yolo_energy.py grava no CSV.
     """
     df = df.copy()
-    # Trabalho total da GPU: cálculo por imagem × imagens × épocas.
-    # Na inferência cada imagem passa uma vez só.
-    passes = np.where(df["phase"] == "train", df["epochs"], 1)
-    df["total_tflop"] = df["gflops"] * df["num_images"] * passes / 1000
+    # Trabalho total da GPU: cálculo por imagem × imagens processadas.
+    df["total_tflop"] = df["gflops"] * df["num_images"] / 1000
     df["work"] = df["total_tflop"] / df["phase"].map(WORK_UNIT_TFLOP)
     df["params_m"] = df["params"] / 1e6
     return df
@@ -212,7 +211,9 @@ def predict(args):
     )
 
     for phase in PHASES:
-        num_images = args.images or DEFAULT_IMAGES[phase]
+        photos = args.images or DEFAULT_PHOTOS[phase]
+        # No treino cada foto passa uma vez por época.
+        num_images = photos * args.epochs if phase == "train" else photos
         row = pd.DataFrame(
             [
                 {
@@ -220,7 +221,6 @@ def predict(args):
                     "params": info["params"],
                     "gflops": gflops,
                     "num_images": num_images,
-                    "epochs": args.epochs,
                     "batch": args.batch,
                 }
             ]
@@ -229,8 +229,10 @@ def predict(args):
         chosen = predictor["phases"][phase]
         energy_j = chosen["model"].predict(X)[0] * 1000
 
-        detail = f"{num_images} imagens" + (
-            f", {args.epochs} épocas" if phase == "train" else ""
+        detail = (
+            f"{photos} fotos × {args.epochs} épocas = {num_images} imagens processadas"
+            if phase == "train"
+            else f"{photos} fotos"
         )
         print(f"{PHASE_TITLES[phase]} ({detail}) — modelo {chosen['name']}:")
         print(
@@ -258,7 +260,7 @@ def main():
         "--images",
         type=int,
         default=None,
-        help="número de imagens (padrão: 1200 no treino, 300 na inferência)",
+        help="número de fotos (padrão: 240 no treino, 300 na inferência)",
     )
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS, help="épocas de treino")
     args = parser.parse_args()
