@@ -25,7 +25,7 @@ QUALITY_CSV = Path("results/yolo_detection_quality.csv")
 FIGURES_DIR = Path("results/figures")
 
 MODELS = ["yolov8n", "yolov8s", "yolov8m"]
-IMAGE_SIZES = [640, 1024]
+IMAGE_SIZES = [640, 800, 1024]
 PHASE_TITLES = {"train": "Treino", "inference": "Inferência"}
 
 # Cores testadas para daltonismo; batch 8 também leva hachura.
@@ -34,7 +34,7 @@ BATCH_STYLE = {
     8: {"color": "#f47230", "hatch": "//"},
 }
 MODEL_COLORS = {"yolov8n": "#257de0", "yolov8s": "#f47230", "yolov8m": "#00b894"}
-IMAGE_MARKERS = {640: "o", 1024: "s"}
+IMAGE_MARKERS = {640: "o", 800: "^", 1024: "s"}
 TEXT_COLOR = "#333333"
 GRID_COLOR = "#e5e5e5"
 
@@ -78,7 +78,10 @@ def build_summary(df):
 def plot_energy(summary, phase):
     """Barras de energia: um painel por tamanho de imagem, barras por batch."""
     data = summary[summary["phase"] == phase]
-    fig, axes = plt.subplots(1, 2, figsize=(9, 4), sharey=True)
+    # Um painel por tamanho de imagem.
+    fig, axes = plt.subplots(
+        1, len(IMAGE_SIZES), figsize=(4.5 * len(IMAGE_SIZES), 4), sharey=True
+    )
 
     x = np.arange(len(MODELS))
     width = 0.38
@@ -177,26 +180,18 @@ def plot_energy_vs_quality(summary, quality):
         data = quality.merge(energy, on=["model", "imgsz", "batch"])
 
         for _, row in data.iterrows():
+            color = MODEL_COLORS[row["model"]]
+            # Batch 4 = marcador vazado; batch 8 = cheio (sem rótulos de texto,
+            # que se sobrepunham com 3 tamanhos de imagem).
             ax.scatter(
                 row["energy_j"],
                 row["mae"],
-                s=60,
-                color=MODEL_COLORS[row["model"]],
+                s=80 if row["imgsz"] == 800 else 60,  # triângulo parece menor
+                facecolor="white" if row["batch"] == 4 else color,
+                edgecolor=color,
                 marker=IMAGE_MARKERS[row["imgsz"]],
-                edgecolor="white",
-                linewidth=1.5,
+                linewidth=1.8,
                 zorder=3,
-            )
-            # b4 acima à esquerda, b8 abaixo à direita: evita sobreposição.
-            is_b4 = row["batch"] == 4
-            ax.annotate(
-                f"b{row['batch']}",
-                (row["energy_j"], row["mae"]),
-                xytext=(-6, 4) if is_b4 else (6, -10),
-                textcoords="offset points",
-                ha="right" if is_b4 else "left",
-                fontsize=8,
-                color=TEXT_COLOR,
             )
 
         ax.set_title(PHASE_TITLES[phase], fontsize=11, color=TEXT_COLOR)
@@ -208,7 +203,7 @@ def plot_energy_vs_quality(summary, quality):
 
     axes[0].set_ylabel("Erro médio na contagem (ovos/foto)", color=TEXT_COLOR)
 
-    # Legenda: cor = modelo, formato = tamanho da imagem.
+    # Legenda: cor = modelo, formato = tamanho da imagem, preenchimento = batch.
     handles = [
         plt.Line2D([], [], marker="o", linestyle="", color=c, markersize=8,
                    label=m.replace("yolov8", "YOLOv8"))
@@ -217,6 +212,12 @@ def plot_energy_vs_quality(summary, quality):
         plt.Line2D([], [], marker=mk, linestyle="", color="#888888",
                    markersize=8, label=f"{size} px")
         for size, mk in IMAGE_MARKERS.items()
+    ] + [
+        plt.Line2D([], [], marker="o", linestyle="", markersize=8,
+                   markerfacecolor="white", markeredgecolor="#888888",
+                   markeredgewidth=1.8, label="batch 4 (vazado)"),
+        plt.Line2D([], [], marker="o", linestyle="", markersize=8,
+                   color="#888888", label="batch 8 (cheio)"),
     ]
     axes[1].legend(handles=handles, frameon=False, fontsize=9, loc="upper right")
 
