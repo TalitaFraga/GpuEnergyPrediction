@@ -40,8 +40,10 @@ Notebook: [`notebooks/colab_experiments.ipynb`](notebooks/colab_experiments.ipyn
 Detecção de ovos de *Aedes aegypti* em fotos de palhetas de ovitrampas com YOLOv8 n, s e m, medindo GPU, CPU e
 RAM no treino e na inferência.
 
-Grade: 3 modelos × imagem 640 e 1024 px × lote (batch) 4 e 8 × 2 repetições, nas duas fases: 48 execuções.
-O treino usa 240 fotos por 5 épocas (1200 imagens processadas); a inferência, 300 fotos.
+Grade: 3 modelos × imagem 640, 800 e 1024 px × lote (batch) 4 e 8 × 2 repetições, nas duas fases:
+72 execuções. O treino usa 240 fotos por 5 épocas (1200 imagens processadas); a inferência, 300 fotos.
+As imagens de 800 px foram medidas depois, como **teste às cegas** do preditor: as previsões foram salvas em
+`results/yolo_predictions_800px.csv` (e commitadas) antes de rodar esses experimentos.
 Resultados em `results/yolo_experiments.csv` (uma linha por execução) e um log de hardware por execução em
 `logs/yolo/`.
 
@@ -57,14 +59,17 @@ Notebook: [`notebooks/yolo_experiments.ipynb`](notebooks/yolo_experiments.ipynb)
 | `src/yolo_energy.py` | experimentos de treino e inferência com YOLOv8 → `results/yolo_experiments.csv` e `results/yolo_detections.csv` |
 | `src/plot_yolo.py` | tabela-resumo por configuração, qualidade da contagem e gráficos em `results/figures/` |
 | `src/predict_yolo_energy.py` | preditor de energia (Linear, Random Forest e regressão simbólica) e previsão de configurações novas |
+| `src/blind_test_yolo.py` | compara as previsões às cegas com a energia medida em 800 px → `results/yolo_blind_test.csv` e gráfico |
 
 Fluxo (a análise roda no computador local; só os experimentos precisam da GPU):
 
 ```bash
-python src/yolo_energy.py                  # experimentos (Colab, GPU)
+python src/yolo_energy.py                  # experimentos (Colab, GPU); --imgsz 800 roda só a ampliação
 python src/plot_yolo.py                    # resumo, qualidade da contagem e gráficos
 python src/predict_yolo_energy.py          # avalia os preditores e salva o melhor de cada fase
 python src/predict_yolo_energy.py --predict --model yolov8s --imgsz 800 --batch 8
+python src/predict_yolo_energy.py --save-predictions --imgsz 800   # previsões às cegas (nunca sobrescreve)
+python src/blind_test_yolo.py              # previsto × medido nas imagens de 800 px
 ```
 
 No modo `--predict` também dá para mudar `--images` (número de fotos) e `--epochs`.
@@ -72,27 +77,35 @@ No modo `--predict` também dá para mudar `--images` (número de fotos) e `--ep
 ### Principais resultados
 
 - **Treino:** de 961 J (YOLOv8n, 640 px, batch 8) a 6372 J (YOLOv8m, 1024 px, batch 4). Imagens de 1024 px
-  custam de 1,8× a 2,5× mais que as de 640 px. O batch 8 gastou menos energia que o batch 4 nos 6 casos.
-- **Inferência:** de 217 J a 1241 J (0,72 a 4,14 J por foto). O batch 8 gastou mais que o batch 4 em 5 de 6
+  custam de 1,8× a 2,5× mais que as de 640 px. O batch 8 gastou menos energia que o batch 4 nos 9 casos.
+- **Inferência:** de 217 J a 1241 J (0,72 a 4,14 J por foto). O batch 8 gastou mais que o batch 4 em 8 de 9
   casos: a inferência é limitada pela CPU, que decodifica as fotos grandes (1536 × 2048 px).
-- **Repetibilidade:** o coeficiente de variação entre repetições ficou abaixo de 5% na maioria das
-  configurações (máximo de 12,5%).
-- **Qualidade da contagem** (60 fotos de validação): 1024 px erra em média 11,4 a 12,5 ovos por foto; 640 px,
-  13,4 a 15,2. O YOLOv8m gasta cerca de 2× mais energia que o YOLOv8s (e 3× mais que o YOLOv8n) para ganhar menos de
-  1 ovo de precisão.
-  Os modelos contam para menos em 11 de 12 configurações.
-- **Preditor de energia:** o melhor de cada fase foi escolhido pelo erro ao prever um modelo YOLO que ficou de
-  fora do treino. No treino venceu a regressão simbólica (erro médio de 12,7%), com a fórmula
-  *energia ≈ 803 J + 22 J por TFLOP*. Na inferência venceu a regressão linear (10,1%). Por TFLOP, o treino gasta
-  cerca de 1,7× mais energia que a inferência (≈ 12,6 J por TFLOP), por causa do cálculo de volta
-  (*backpropagation*). O Random Forest não consegue prever um modelo maior do que os que viu (erro de 24% a 34%).
+- **Repetibilidade:** o coeficiente de variação entre repetições ficou abaixo de 5% em 29 de 36
+  configurações (máximo de 13,6%).
+- **Qualidade da contagem** (60 fotos de validação): o erro médio cai com a resolução: 13,4 a 15,2 ovos por
+  foto em 640 px, 12,5 a 14,6 em 800 px e 11,4 a 12,5 em 1024 px. O YOLOv8m gasta cerca de 2× mais energia que o
+  YOLOv8s (e 3× mais que o YOLOv8n) para ganhar menos de 1 ovo de precisão. Os modelos contam para menos em
+  17 de 18 configurações.
+- **Teste às cegas (800 px):** o preditor treinado só com 640 e 1024 px errou em média **9,4%** nas 12
+  configurações novas (treino 14,1%, inferência 4,7%), em linha com o erro estimado pela validação cruzada.
+  O maior erro foi no YOLOv8n com batch 4 no treino (−28%).
+- **Preditor de energia (18 configurações):** o melhor de cada fase foi escolhido pelo erro ao prever um modelo
+  YOLO que ficou de fora do treino. A regressão linear venceu nas duas fases: erro médio de 14,3% no treino e
+  8,5% na inferência. Ela usa o batch, que no treino reduz a energia e na inferência aumenta. Com só 12
+  configurações a regressão simbólica tinha vencido no treino, mas a vantagem não se manteve com mais dados.
+  O Random Forest não consegue prever um modelo maior do que os que viu (erro de 22% a 27%).
+- **Fórmula simples (regressão simbólica, só com o trabalho em TFLOP):** treino ≈ 826 J + 21,5 J por TFLOP;
+  inferência ≈ 260 J + 12,6 J por TFLOP. A fórmula se manteve estável com os dados de 800 px. Por TFLOP, o
+  treino gasta cerca de 1,7× mais energia que a inferência, por causa do cálculo de volta (*backpropagation*).
 
 ### Limitações
 
 - A energia medida é só a da GPU; CPU e RAM são registradas como uso (%, MB), não em joules.
-- Base pequena: 12 configurações por fase, 2 repetições, apenas 5 épocas de treino.
+- Base pequena: 18 configurações por fase, 2 repetições, apenas 5 épocas de treino.
 - Os rótulos são pseudorrótulos (ver abaixo), então a qualidade da contagem é aproximada.
-- O resultado da regressão simbólica depende da semente aleatória (`random_state=42`).
+- O resultado da regressão simbólica depende da semente aleatória (`random_state=42`), e a fórmula simples
+  ignora o batch.
+- O teste às cegas avalia o preditor treinado só com 640 e 1024 px; o preditor atual já viu os dados de 800 px.
 
 **Sobre os rótulos:** o conjunto de dados traz apenas a contagem de ovos por foto, sem a posição de cada ovo.
 Os rótulos usados para treinar o YOLO são **pseudorrótulos** gerados automaticamente pelo `autolabel.py`, que
