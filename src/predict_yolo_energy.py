@@ -16,6 +16,7 @@ com todos os dados e salvo em results/yolo_energy_predictor.joblib.
 Rode a partir da raiz do repositório:
     python src/predict_yolo_energy.py                  # avalia e salva
     python src/predict_yolo_energy.py --predict --model yolov8m --imgsz 1024 --batch 8
+    python src/predict_yolo_energy.py --save-predictions --imgsz 800   # previsões às cegas
 """
 
 import argparse
@@ -191,20 +192,48 @@ def measured_energy(model, imgsz, batch, phase, num_images, epochs):
     return match["energy_j"].mean() if len(match) else None
 
 
-def predict(args):
+def load_predictor():
     if not PREDICTOR_FILE.exists():
         print(f"Não achei {PREDICTOR_FILE}. Rode antes: python src/predict_yolo_energy.py")
-        return
+        return None
+    return joblib.load(PREDICTOR_FILE)
 
-    predictor = joblib.load(PREDICTOR_FILE)
+
+def gflops_at(predictor, model, imgsz):
+    """GFLOPs por imagem: crescem com a área da imagem."""
+    return predictor["complexity"][model]["gflops_640"] * (imgsz / 640) ** 2
+
+
+def predict_energy(predictor, model, imgsz, batch, phase, photos, epochs):
+    """Energia prevista (J) e número de imagens processadas de uma configuração."""
+    # No treino cada foto passa uma vez por época.
+    num_images = photos * epochs if phase == "train" else photos
+    row = pd.DataFrame(
+        [
+            {
+                "phase": phase,
+                "params": predictor["complexity"][model]["params"],
+                "gflops": gflops_at(predictor, model, imgsz),
+                "num_images": num_images,
+                "batch": batch,
+            }
+        ]
+    )
+    X = add_features(row)[predictor["features"]].to_numpy()
+    energy_j = predictor["phases"][phase]["model"].predict(X)[0] * 1000
+    return energy_j, num_images
+
+
+def predict(args):
+    predictor = load_predictor()
+    if predictor is None:
+        return
     complexity = predictor["complexity"]
     if args.model not in complexity:
         print(f"Modelo '{args.model}' desconhecido. Opções: {', '.join(complexity)}")
         return
 
-    info = complexity[args.model]
-    gflops = info["gflops_640"] * (args.imgsz / 640) ** 2
-
+    gflops = gflops_at(predictor, args.model, args.imgsz)
     print(
         f"Previsão para {args.model}, imagem {args.imgsz} px, batch {args.batch} "
         f"({gflops:.1f} GFLOPs por imagem)\n"
@@ -212,22 +241,10 @@ def predict(args):
 
     for phase in PHASES:
         photos = args.images or DEFAULT_PHOTOS[phase]
-        # No treino cada foto passa uma vez por época.
-        num_images = photos * args.epochs if phase == "train" else photos
-        row = pd.DataFrame(
-            [
-                {
-                    "phase": phase,
-                    "params": info["params"],
-                    "gflops": gflops,
-                    "num_images": num_images,
-                    "batch": args.batch,
-                }
-            ]
+        energy_j, num_images = predict_energy(
+            predictor, args.model, args.imgsz, args.batch, phase, photos, args.epochs
         )
-        X = add_features(row)[predictor["features"]].to_numpy()
         chosen = predictor["phases"][phase]
-        energy_j = chosen["model"].predict(X)[0] * 1000
 
         detail = (
             f"{photos} fotos × {args.epochs} épocas = {num_images} imagens processadas"
@@ -250,6 +267,53 @@ def predict(args):
         print(f"  erro típico deste preditor: ~{chosen['mape_percent']:.0f}%\n")
 
 
+def save_predictions(imgsz, batches, epochs):
+    """Previsões "às cegas" de um tamanho de imagem ainda não medido.
+
+    Salvas (e commitadas) antes de rodar o experimento, para depois comparar
+    com o medido de forma honesta. Nunca sobrescreve um arquivo existente.
+    """
+    path = Path(f"results/yolo_predictions_{imgsz}px.csv")
+    if path.exists():
+        print(f"{path} já existe e não será sobrescrito (as previsões ficam congeladas).")
+        return
+
+    predictor = load_predictor()
+    if predictor is None:
+        return
+
+    created = pd.Timestamp.now().isoformat(timespec="seconds")
+    rows = []
+    for phase in PHASES:
+        chosen = predictor["phases"][phase]
+        for model in predictor["complexity"]:
+            for batch in batches:
+                energy_j, num_images = predict_energy(
+                    predictor, model, imgsz, batch, phase, DEFAULT_PHOTOS[phase], epochs
+                )
+                rows.append(
+                    {
+                        "phase": phase,
+                        "model": model,
+                        "imgsz": imgsz,
+                        "batch": batch,
+                        "epochs": epochs,
+                        "num_images": num_images,
+                        "gflops": round(gflops_at(predictor, model, imgsz), 2),
+                        "predicted_energy_j": round(energy_j, 1),
+                        "predicted_energy_per_image_j": round(energy_j / num_images, 3),
+                        "predictor": chosen["name"],
+                        "predictor_mape_percent": round(chosen["mape_percent"], 1),
+                        "created_at": created,
+                    }
+                )
+
+    table = pd.DataFrame(rows)
+    table.to_csv(path, index=False)
+    print(table.drop(columns="created_at").to_string(index=False))
+    print(f"\nPrevisões salvas em {path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--predict", action="store_true", help="prever uma configuração")
@@ -263,9 +327,16 @@ def main():
         help="número de fotos (padrão: 240 no treino, 300 na inferência)",
     )
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS, help="épocas de treino")
+    parser.add_argument(
+        "--save-predictions",
+        action="store_true",
+        help="salva as previsões de todos os modelos e batches 4 e 8 para --imgsz",
+    )
     args = parser.parse_args()
 
-    if args.predict:
+    if args.save_predictions:
+        save_predictions(args.imgsz, batches=[4, 8], epochs=args.epochs)
+    elif args.predict:
         predict(args)
     else:
         train_and_save()

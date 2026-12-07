@@ -1,0 +1,13 @@
+phase,model,imgsz,batch,epochs,num_images,gflops,predicted_energy_j,predicted_energy_per_image_j,predictor,predictor_mape_percent,created_at
+train,yolov8m,800,4,5,1200,123.53,4076.6,3.397,Simbólica,12.7,2026-12-06T21:42:15
+train,yolov8m,800,8,5,1200,123.53,4076.6,3.397,Simbólica,12.7,2026-12-06T21:42:15
+train,yolov8n,800,4,5,1200,13.67,1164.9,0.971,Simbólica,12.7,2026-12-06T21:42:15
+train,yolov8n,800,8,5,1200,13.67,1164.9,0.971,Simbólica,12.7,2026-12-06T21:42:15
+train,yolov8s,800,4,5,1200,44.75,1988.7,1.657,Simbólica,12.7,2026-12-06T21:42:15
+train,yolov8s,800,8,5,1200,44.75,1988.7,1.657,Simbólica,12.7,2026-12-06T21:42:15
+inference,yolov8m,800,4,5,300,123.53,718.2,2.394,Linear,10.1,2026-12-06T21:42:15
+inference,yolov8m,800,8,5,300,123.53,778.8,2.596,Linear,10.1,2026-12-06T21:42:15
+inference,yolov8n,800,4,5,300,13.67,239.1,0.797,Linear,10.1,2026-12-06T21:42:15
+inference,yolov8n,800,8,5,300,13.67,299.8,0.999,Linear,10.1,2026-12-06T21:42:15
+inference,yolov8s,800,4,5,300,44.75,368.7,1.229,Linear,10.1,2026-12-06T21:42:15
+inference,yolov8s,800,8,5,300,44.75,429.3,1.431,Linear,10.1,2026-12-06T21:42:15
