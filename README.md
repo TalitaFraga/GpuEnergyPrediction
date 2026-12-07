@@ -38,7 +38,12 @@ Notebook: [`notebooks/colab_experiments.ipynb`](notebooks/colab_experiments.ipyn
 ## Parte 2: YOLOv8 em fotos de ovitrampas (treino e inferência)
 
 Detecção de ovos de *Aedes aegypti* em fotos de palhetas de ovitrampas com YOLOv8 n, s e m, medindo GPU, CPU e
-RAM no treino e na inferência. Em andamento.
+RAM no treino e na inferência.
+
+Grade: 3 modelos × imagem 640 e 1024 px × lote (batch) 4 e 8 × 2 repetições, nas duas fases: 48 execuções.
+O treino usa 240 fotos por 5 épocas (1200 imagens processadas); a inferência, 300 fotos.
+Resultados em `results/yolo_experiments.csv` (uma linha por execução) e um log de hardware por execução em
+`logs/yolo/`.
 
 Notebook: [`notebooks/yolo_experiments.ipynb`](notebooks/yolo_experiments.ipynb).
 
@@ -49,7 +54,45 @@ Notebook: [`notebooks/yolo_experiments.ipynb`](notebooks/yolo_experiments.ipynb)
 | `src/make_labels.py` | gera os rótulos YOLO com o `autolabel.py` e divide 240 fotos para treino e 60 para validação (semente 42) |
 | `src/prepare_ovitrap.py` | monta o dataset na estrutura do YOLO e cria o `ovitrap.yaml` |
 | `src/hardware_monitor.py` | mede GPU, CPU e RAM numa thread e calcula a energia pela regra do trapézio |
-| `src/yolo_energy.py` | experimentos de treino e inferência com YOLOv8 (em construção) |
+| `src/yolo_energy.py` | experimentos de treino e inferência com YOLOv8 → `results/yolo_experiments.csv` e `results/yolo_detections.csv` |
+| `src/plot_yolo.py` | tabela-resumo por configuração, qualidade da contagem e gráficos em `results/figures/` |
+| `src/predict_yolo_energy.py` | preditor de energia (Linear, Random Forest e regressão simbólica) e previsão de configurações novas |
+
+Fluxo (a análise roda no computador local; só os experimentos precisam da GPU):
+
+```bash
+python src/yolo_energy.py                  # experimentos (Colab, GPU)
+python src/plot_yolo.py                    # resumo, qualidade da contagem e gráficos
+python src/predict_yolo_energy.py          # avalia os preditores e salva o melhor de cada fase
+python src/predict_yolo_energy.py --predict --model yolov8s --imgsz 800 --batch 8
+```
+
+No modo `--predict` também dá para mudar `--images` (número de fotos) e `--epochs`.
+
+### Principais resultados
+
+- **Treino:** de 961 J (YOLOv8n, 640 px, batch 8) a 6372 J (YOLOv8m, 1024 px, batch 4). Imagens de 1024 px
+  custam de 1,8× a 2,5× mais que as de 640 px. O batch 8 gastou menos energia que o batch 4 nos 6 casos.
+- **Inferência:** de 217 J a 1241 J (0,72 a 4,14 J por foto). O batch 8 gastou mais que o batch 4 em 5 de 6
+  casos: a inferência é limitada pela CPU, que decodifica as fotos grandes (1536 × 2048 px).
+- **Repetibilidade:** o coeficiente de variação entre repetições ficou abaixo de 5% na maioria das
+  configurações (máximo de 12,5%).
+- **Qualidade da contagem** (60 fotos de validação): 1024 px erra em média 11,4 a 12,5 ovos por foto; 640 px,
+  13,4 a 15,2. O YOLOv8m gasta cerca de 2× mais energia que o YOLOv8s (e 3× mais que o YOLOv8n) para ganhar menos de
+  1 ovo de precisão.
+  Os modelos contam para menos em 11 de 12 configurações.
+- **Preditor de energia:** o melhor de cada fase foi escolhido pelo erro ao prever um modelo YOLO que ficou de
+  fora do treino. No treino venceu a regressão simbólica (erro médio de 12,7%), com a fórmula
+  *energia ≈ 803 J + 22 J por TFLOP*. Na inferência venceu a regressão linear (10,1%). Por TFLOP, o treino gasta
+  cerca de 1,7× mais energia que a inferência (≈ 12,6 J por TFLOP), por causa do cálculo de volta
+  (*backpropagation*). O Random Forest não consegue prever um modelo maior do que os que viu (erro de 24% a 34%).
+
+### Limitações
+
+- A energia medida é só a da GPU; CPU e RAM são registradas como uso (%, MB), não em joules.
+- Base pequena: 12 configurações por fase, 2 repetições, apenas 5 épocas de treino.
+- Os rótulos são pseudorrótulos (ver abaixo), então a qualidade da contagem é aproximada.
+- O resultado da regressão simbólica depende da semente aleatória (`random_state=42`).
 
 **Sobre os rótulos:** o conjunto de dados traz apenas a contagem de ovos por foto, sem a posição de cada ovo.
 Os rótulos usados para treinar o YOLO são **pseudorrótulos** gerados automaticamente pelo `autolabel.py`, que
